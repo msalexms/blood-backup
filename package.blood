@@ -1,0 +1,5 @@
+/// Daily backups of an app's config files.
+Package {
+    name: "backup"
+    src: "."
+}

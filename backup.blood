@@ -1,0 +1,242 @@
+/// Daily backups of an app's config files, ported from ams-term.
+///
+/// One folder per day under `<config>/backups/`; the newest few are kept. Cheap enough to run on
+/// every start: it does nothing when today's backup already exists.
+namespace backup
+
+/// How many daily backups ams-term keeps.
+pub const KEEP: u64 = 7
+
+/// A TOML string value that must not reach a backup, such as a token in `settings.toml`.
+pub struct Secret {
+    file: str
+    key: str
+}
+
+/// One day's backup: its date, its folder and the names of the files in it.
+pub struct Backup {
+    day: str
+    path: str
+    files: Vec<str>
+}
+
+/// A day that isn't `YYYY-MM-DD`, a file name that isn't a plain name, or a missing backup.
+@derive(std.Show)
+pub struct Invalid {
+    message: str
+}
+
+/// Today's local date as `YYYY-MM-DD`.
+pub fn today() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.time.local(std.sys.Clock.wall())?
+    std.time.format_date(now.date)
+}
+
+/// Whether `name` is a real calendar date written as `YYYY-MM-DD`.
+pub fn is_day(name: str) -> bool {
+    if name.len() != 10u64 {
+        return false
+    }
+    try {
+        std.time.format_date(std.time.parse_date(name)?) == name
+    } catch {
+        std.Malformed { .. } => false
+    }
+}
+
+/// Copies those of `files` that exist in `config` into `<config>/backups/<day>`, unless that
+/// folder exists, then keeps the newest `keep` days (at least one). Returns the folder when a new
+/// backup was made. The values named by `secrets` are blanked in the copy only.
+pub fn backup_config(config: str, files: [str], secrets: [Secret], day: str, keep: u64) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Invalid } {
+    check_day(day)?
+    for f in files {
+        check_name(f)?
+    }
+    let root = "$config/backups"
+    let target = "$root/$day"
+    if std.sys.Fs.exists(target)? {
+        return .None
+    }
+    let present = Vec.new<str>()
+    for f in files {
+        if is_file("$config/$f") {
+            present.push(f.clone())
+        }
+    }
+    if present.len() == 0u64 {
+        return .None
+    }
+    // Built aside and renamed into place, so a day folder is never half written.
+    let tmp = "$root/$day.tmp"
+    std.sys.Fs.remove_tree(tmp)?
+    std.sys.Fs.make_dir_all(tmp)?
+    for f in present {
+        let source = std.sys.Fs.resolve("$config/$f")?
+        let copy = "$tmp/$f"
+        if has_secret(secrets, f) {
+            let text = std.sys.Fs.read_text(source)?
+            for s in secrets {
+                if s.file == f {
+                    text = redact(text, s.key)
+                }
+            }
+            std.sys.write_text(copy, text)?
+        } else {
+            let _ = std.sys.Fs.copy_file(source, copy)?
+        }
+    }
+    std.sys.Fs.rename(tmp, target)?
+    // The backup is made; a folder that can't be pruned now is tried again another day.
+    try {
+        prune(root, day, keep)?
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    .Some(target.clone())
+}
+
+/// The backups in `<config>/backups`, newest first.
+pub fn list_backups(config: str) -> Vec<Backup> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = "$config/backups"
+    let out = Vec.new<Backup>()
+    let days = day_folders(root)?
+    let i = days.len()
+    while i > 0u64 {
+        i -= 1u64
+        let day = days[i].clone()
+        let path = "$root/$day"
+        let files = Vec.new<str>()
+        for entry in std.sys.Fs.list(path)? {
+            if entry.kind == std.sys.FileKind.File {
+                files.push(entry.name.clone())
+            }
+        }
+        out.push(Backup { day: day.clone(), path: path.clone(), files: move files })
+    }
+    out
+}
+
+/// Puts `file` from the `day` backup back into `config`. A current file that differs is first
+/// copied to `<file>.before-restore` (then `.before-restore.1`, `.2`, ...), and that path is
+/// returned. Blanked secrets stay blank in the restored file.
+pub fn restore_file(config: str, day: str, file: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, Invalid } {
+    check_day(day)?
+    check_name(file)?
+    let source = "$config/backups/$day/$file"
+    if !is_file(source) {
+        fail Invalid { message: "no backup of $file for $day" }
+    }
+    let live = "$config/$file"
+    let saved: Option<str> = .None
+    let dest = live.clone()
+    if std.sys.Fs.exists(live)? {
+        // A linked config file is restored where it points, leaving the link in place.
+        dest = std.sys.Fs.resolve(live)?
+        if std.sys.Fs.exists(dest)? {
+            if std.sys.Fs.read(dest)?.view_of() == std.sys.Fs.read(source)?.view_of() {
+                return .None
+            }
+            let aside = free_name("$live.before-restore")?
+            let _ = std.sys.Fs.copy_file(dest, aside)?
+            saved = .Some(aside.clone())
+        }
+    }
+    let _ = std.sys.Fs.copy_file(source, dest)?
+    saved
+}
+
+/// Blanks the value of `key`, keeping every other byte. A TOML basic string is always on one
+/// line, so a line-based rewrite is safe.
+pub fn redact(text: str, key: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let first = true
+    for line in text.split("\n") {
+        if !first {
+            out.push_str("\n")
+        }
+        first = false
+        let trimmed = line.trim_start()
+        if trimmed.starts_with(key) && trimmed[key.len()..].trim_start().starts_with("=") {
+            out.push_str(line[..line.len() - trimmed.len()])
+            out.push_str(key)
+            out.push_str(" = \"\"")
+            if line.ends_with("\r") {
+                out.push_str("\r")
+            }
+        } else {
+            out.push_str(line)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn check_day(day: str) fails { Invalid } {
+    if !is_day(day) {
+        fail Invalid { message: "not a YYYY-MM-DD date: $day" }
+    }
+}
+
+priv fn check_name(name: str) fails { Invalid } {
+    if name.is_empty() || name == "." || name == ".." || name.contains("/") || name.contains("\\") || name.contains(":") {
+        fail Invalid { message: "not a plain file name: $name" }
+    }
+}
+
+priv fn has_secret(secrets: [Secret], file: str) -> bool {
+    for s in secrets {
+        if s.file == file {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `path` is a file or a link to one.
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind == std.sys.FileKind.File
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// The dated folders in `root`, oldest first. Links are left out.
+priv fn day_folders(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let days = Vec.new<str>()
+    if !std.sys.Fs.exists(root)? {
+        return days
+    }
+    for entry in std.sys.Fs.list(root)? {
+        if entry.kind == std.sys.FileKind.Dir && is_day(entry.name) {
+            days.push(entry.name.clone())
+        }
+    }
+    days.sort()
+    days
+}
+
+/// Deletes the oldest dated folders beyond `keep`, never the one just made.
+priv fn prune(root: str, made: str, keep: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let days = day_folders(root)?
+    let kept = if keep == 0u64 { 1u64 } else { keep }
+    let excess = if days.len() > kept { days.len() - kept } else { 0u64 }
+    for day in days {
+        if excess == 0u64 {
+            break
+        }
+        if day != made {
+            std.sys.Fs.remove_tree("$root/$day")?
+            excess -= 1u64
+        }
+    }
+}
+
+priv fn free_name(base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = base.clone()
+    let n = 0u64
+    while std.sys.Fs.exists(name)? {
+        n += 1u64
+        name = "$base.$n"
+    }
+    name
+}

@@ -1,0 +1,197 @@
+namespace backup
+
+priv fn scratch(tag: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let temp = std.sys.Env.var("TEMP") ?? "."
+    let stamp = std.time.wall_ns()
+    let dir = "$temp\\blood-backup-$tag-$stamp"
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+}
+
+priv fn get(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn cleanup(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => {} }
+}
+
+test "only real YYYY-MM-DD dates are days" {
+    assert is_day("2026-12-01")
+    assert is_day("2028-02-29")
+    assert !is_day("2026-02-30")
+    assert !is_day("2026-13-01")
+    assert !is_day("2026-1-01")
+    assert !is_day("2026-12-01.tmp")
+    assert !is_day("notes")
+    assert !is_day("")
+}
+
+test "today is a day" {
+    provide { std.sys.Clock.Live } {
+        assert is_day(today()?)
+    }
+}
+
+test "redaction blanks only the named key and keeps line endings" {
+    let text = "a = 1\r\n  agent_token = \"s\"\r\nagent_token_hint = \"h\"\nagent_token=\"t\""
+    assert redact(text, "agent_token") == "a = 1\r\n  agent_token = \"\"\r\nagent_token_hint = \"h\"\nagent_token = \"\""
+}
+
+test "one backup per day, keeping the newest" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let cfg = scratch("a")?
+        defer cleanup(cfg);
+        put("$cfg\\sessions.toml", "x=1")?
+        let files = ["sessions.toml", "snippets.toml"]
+        let first = backup_config(cfg, files, [], "2026-12-01", 3u64)?
+        assert first.is_some()
+        assert get("$cfg/backups/2026-12-01/sessions.toml")? == "x=1"
+        assert !there("$cfg/backups/2026-12-01/snippets.toml")
+        put("$cfg\\sessions.toml", "x=2")?
+        assert backup_config(cfg, files, [], "2026-12-01", 3u64)?.is_none()
+        assert get("$cfg/backups/2026-12-01/sessions.toml")? == "x=1"
+        for day in ["2026-12-02", "2026-12-03", "2026-12-04"] {
+            assert backup_config(cfg, files, [], day, 3u64)?.is_some()
+        }
+        let all = list_backups(cfg)?
+        assert all.len() == 3u64
+        assert all[0].day == "2026-12-04"
+        assert all[2].day == "2026-12-02"
+        assert all[0].files.len() == 1u64
+        assert all[0].files[0] == "sessions.toml"
+    }
+}
+
+test "pruning deletes nothing but dated folders" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let cfg = scratch("b")?
+        defer cleanup(cfg);
+        put("$cfg\\a.toml", "1")?
+        for name in ["manual", "2020-13-99", "2020-01-01.old", "2020-01-01.tmp", "2020-01-02"] {
+            std.sys.Fs.make_dir_all("$cfg/backups/$name")?
+        }
+        put("$cfg/backups/2019-01-01", "a file with a date for a name")?
+        put("$cfg/backups/notes.txt", "n")?
+        assert backup_config(cfg, ["a.toml"], [], "2026-12-01", 1u64)?.is_some()
+        assert !there("$cfg/backups/2020-01-02")
+        for name in ["manual", "2020-13-99", "2020-01-01.old", "2020-01-01.tmp", "2019-01-01", "notes.txt", "2026-12-01"] {
+            assert there("$cfg/backups/$name")
+        }
+    }
+}
+
+test "the backup just made survives later-dated folders and keep 0" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let cfg = scratch("c")?
+        defer cleanup(cfg);
+        put("$cfg\\a.toml", "1")?
+        std.sys.Fs.make_dir_all("$cfg/backups/2030-01-01")?
+        assert backup_config(cfg, ["a.toml"], [], "2026-12-01", 0u64)?.is_some()
+        assert there("$cfg/backups/2026-12-01/a.toml")
+        assert !there("$cfg/backups/2030-01-01")
+    }
+}
+
+test "a leftover temporary folder is replaced" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let cfg = scratch("d")?
+        defer cleanup(cfg);
+        put("$cfg\\a.toml", "1")?
+        std.sys.Fs.make_dir_all("$cfg/backups/2026-12-01.tmp")?
+        put("$cfg/backups/2026-12-01.tmp/stale", "s")?
+        assert backup_config(cfg, ["a.toml"], [], "2026-12-01", 3u64)?.is_some()
+        assert !there("$cfg/backups/2026-12-01.tmp")
+        assert !there("$cfg/backups/2026-12-01/stale")
+    }
+}
+
+test "a fresh install makes no backup folder" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let cfg = scratch("e")?
+        defer cleanup(cfg);
+        assert backup_config(cfg, ["a.toml"], [], "2026-12-01", 3u64)?.is_none()
+        assert !there("$cfg/backups")
+        assert list_backups(cfg)?.len() == 0u64
+    }
+}
+
+test "secrets are blanked in the backup only" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let cfg = scratch("f")?
+        defer cleanup(cfg);
+        let live = "theme = \"MonoIce\"\nagent_token = \"super-secret\"\nfont_size = 14.0\n"
+        put("$cfg\\settings.toml", live)?
+        let secrets = [Secret { file: "settings.toml", key: "agent_token" }]
+        assert backup_config(cfg, ["settings.toml"], secrets, "2026-12-01", 3u64)?.is_some()
+        assert get("$cfg/backups/2026-12-01/settings.toml")? == "theme = \"MonoIce\"\nagent_token = \"\"\nfont_size = 14.0\n"
+        assert get("$cfg/settings.toml")? == live
+    }
+}
+
+test "restoring keeps every replaced file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let cfg = scratch("g")?
+        defer cleanup(cfg);
+        put("$cfg\\a.toml", "old")?
+        assert backup_config(cfg, ["a.toml"], [], "2026-12-01", 3u64)?.is_some()
+        assert restore_file(cfg, "2026-12-01", "a.toml")?.is_none()
+
+        put("$cfg\\a.toml", "new")?
+        let first = restore_file(cfg, "2026-12-01", "a.toml")? ?? ""
+        assert get("$cfg/a.toml")? == "old"
+        assert get(first)? == "new"
+
+        put("$cfg\\a.toml", "newer")?
+        let second = restore_file(cfg, "2026-12-01", "a.toml")? ?? ""
+        assert second != first
+        assert get(first)? == "new"
+        assert get(second)? == "newer"
+
+        std.sys.Fs.remove("$cfg/a.toml")?
+        assert restore_file(cfg, "2026-12-01", "a.toml")?.is_none()
+        assert get("$cfg/a.toml")? == "old"
+    }
+}
+
+priv fn refused(cfg: str, day: str, file: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = restore_file(cfg, day, file)?
+        false
+    } catch {
+        Invalid { .. } => true
+        _ => ?
+    }
+}
+
+priv fn backup_refused(cfg: str, day: str, file: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    try {
+        let _ = backup_config(cfg, [file.clone()], [], day, 3u64)?
+        false
+    } catch {
+        Invalid { .. } => true
+        _ => ?
+    }
+}
+
+test "bad days, paths and missing backups are refused" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let cfg = scratch("h")?
+        defer cleanup(cfg);
+        put("$cfg\\a.toml", "1")?
+        assert backup_refused(cfg, "..", "a.toml")?
+        assert backup_refused(cfg, "2026-12-01", "..\\a.toml")?
+        assert refused(cfg, "2026-12-01", "a.toml")?
+        assert refused(cfg, "../..", "a.toml")?
+        assert refused(cfg, "2026-12-01", "../../a.toml")?
+        assert !there("$cfg/backups")
+    }
+}
