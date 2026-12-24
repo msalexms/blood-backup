@@ -1,16 +1,16 @@
 # blood-backup
 
-**Daily config backups for Blood.** Copies an app's config files into `<config>/backups/<day>` once a day, keeps the newest days, and restores single files. Ported from ams-term.
+**Daily config backups for Blood.** Copies an app's config files into `<config>/backups/<day>` once a day, keeps the newest days, and restores single files. Ported from [ams-term](https://github.com/msalexms/ams-term).
 
 Requires Blood 0.0.19. Blood is pre-alpha, so expect this library to change with it.
 
 ## Install
 
-In your `package.blood` (replace `OWNER` with the account that hosts the repository):
+In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "backup", source: .Git { url: "https://github.com/OWNER/blood-backup", tag: "v0.1.0" }, caps: [.Clock, .Fs] }
+    Dep { name: "backup", source: .Git { url: "https://github.com/msalexms/blood-backup", tag: "v0.1.0" }, caps: [.Clock, .Fs] }
 ]
 ```
 
