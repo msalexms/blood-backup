@@ -3,7 +3,7 @@ namespace backup
 priv fn scratch(tag: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let temp = std.sys.Env.var("TEMP") ?? "."
     let stamp = std.time.wall_ns()
-    let dir = "$temp\\blood-backup-$tag-$stamp"
+    let dir = "$temp/blood-backup-$tag-$stamp"
     std.sys.Fs.make_dir_all(dir)?
     dir
 }
@@ -50,13 +50,13 @@ test "one backup per day, keeping the newest" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let cfg = scratch("a")?
         defer cleanup(cfg);
-        put("$cfg\\sessions.toml", "x=1")?
+        put("$cfg/sessions.toml", "x=1")?
         let files = ["sessions.toml", "snippets.toml"]
         let first = backup_config(cfg, files, [], "2026-12-01", 3u64)?
         assert first.is_some()
         assert get("$cfg/backups/2026-12-01/sessions.toml")? == "x=1"
         assert !there("$cfg/backups/2026-12-01/snippets.toml")
-        put("$cfg\\sessions.toml", "x=2")?
+        put("$cfg/sessions.toml", "x=2")?
         assert backup_config(cfg, files, [], "2026-12-01", 3u64)?.is_none()
         assert get("$cfg/backups/2026-12-01/sessions.toml")? == "x=1"
         for day in ["2026-12-02", "2026-12-03", "2026-12-04"] {
@@ -75,7 +75,7 @@ test "pruning deletes nothing but dated folders" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let cfg = scratch("b")?
         defer cleanup(cfg);
-        put("$cfg\\a.toml", "1")?
+        put("$cfg/a.toml", "1")?
         for name in ["manual", "2020-13-99", "2020-01-01.old", "2020-01-01.tmp", "2020-01-02"] {
             std.sys.Fs.make_dir_all("$cfg/backups/$name")?
         }
@@ -93,7 +93,7 @@ test "the backup just made survives later-dated folders and keep 0" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let cfg = scratch("c")?
         defer cleanup(cfg);
-        put("$cfg\\a.toml", "1")?
+        put("$cfg/a.toml", "1")?
         std.sys.Fs.make_dir_all("$cfg/backups/2030-01-01")?
         assert backup_config(cfg, ["a.toml"], [], "2026-12-01", 0u64)?.is_some()
         assert there("$cfg/backups/2026-12-01/a.toml")
@@ -105,7 +105,7 @@ test "a leftover temporary folder is replaced" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let cfg = scratch("d")?
         defer cleanup(cfg);
-        put("$cfg\\a.toml", "1")?
+        put("$cfg/a.toml", "1")?
         std.sys.Fs.make_dir_all("$cfg/backups/2026-12-01.tmp")?
         put("$cfg/backups/2026-12-01.tmp/stale", "s")?
         assert backup_config(cfg, ["a.toml"], [], "2026-12-01", 3u64)?.is_some()
@@ -129,7 +129,7 @@ test "secrets are blanked in the backup only" {
         let cfg = scratch("f")?
         defer cleanup(cfg);
         let live = "theme = \"MonoIce\"\nagent_token = \"super-secret\"\nfont_size = 14.0\n"
-        put("$cfg\\settings.toml", live)?
+        put("$cfg/settings.toml", live)?
         let secrets = [Secret { file: "settings.toml", key: "agent_token" }]
         assert backup_config(cfg, ["settings.toml"], secrets, "2026-12-01", 3u64)?.is_some()
         assert get("$cfg/backups/2026-12-01/settings.toml")? == "theme = \"MonoIce\"\nagent_token = \"\"\nfont_size = 14.0\n"
@@ -141,16 +141,16 @@ test "restoring keeps every replaced file" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let cfg = scratch("g")?
         defer cleanup(cfg);
-        put("$cfg\\a.toml", "old")?
+        put("$cfg/a.toml", "old")?
         assert backup_config(cfg, ["a.toml"], [], "2026-12-01", 3u64)?.is_some()
         assert restore_file(cfg, "2026-12-01", "a.toml")?.is_none()
 
-        put("$cfg\\a.toml", "new")?
+        put("$cfg/a.toml", "new")?
         let first = restore_file(cfg, "2026-12-01", "a.toml")? ?? ""
         assert get("$cfg/a.toml")? == "old"
         assert get(first)? == "new"
 
-        put("$cfg\\a.toml", "newer")?
+        put("$cfg/a.toml", "newer")?
         let second = restore_file(cfg, "2026-12-01", "a.toml")? ?? ""
         assert second != first
         assert get(first)? == "new"
@@ -186,7 +186,7 @@ test "bad days, paths and missing backups are refused" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let cfg = scratch("h")?
         defer cleanup(cfg);
-        put("$cfg\\a.toml", "1")?
+        put("$cfg/a.toml", "1")?
         assert backup_refused(cfg, "..", "a.toml")?
         assert backup_refused(cfg, "2026-12-01", "..\\a.toml")?
         assert refused(cfg, "2026-12-01", "a.toml")?
