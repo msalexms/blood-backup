@@ -145,29 +145,141 @@ pub fn restore_file(config: str, day: str, file: str) -> Option<str> needs { std
     saved
 }
 
-/// Blanks the value of `key`, keeping every other byte. A TOML basic string is always on one
-/// line, so a line-based rewrite is safe.
+/// Blanks the value of `key` wherever it is: with quotes or without, after a dot (`agent.token`),
+/// inside `{ }`, or on several lines. What comes after the value in its line goes too, and so does
+/// what follows `key =` in a comment. Every other byte is kept.
 pub fn redact(text: str, key: str) -> str {
-    let out = std.bytes.Bytes.new()
-    let first = true
-    for line in text.split("\n") {
-        if !first {
-            out.push_str("\n")
+    let bytes = std.bytes.of_str(text)
+    let b: [u8] = bytes.view_of()
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    // Whether the key being read is, or has as a part, the wanted one.
+    let hit = false
+    // How many `{` and `[` are open.
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        let from = i
+        if c == '#' {
+            i = line_end(b, i)
+            let shown = comment_kept(text[from..i], key)
+            out.push_bytes(b[from..from + shown])
+            if shown < i - from { out.push_str(" \"\"") }
+            continue
         }
-        first = false
-        let trimmed = line.trim_start()
-        if trimmed.starts_with(key) && trimmed[key.len()..].trim_start().starts_with("=") {
-            out.push_str(line[..line.len() - trimmed.len()])
-            out.push_str(key)
-            out.push_str(" = \"\"")
-            if line.ends_with("\r") {
-                out.push_str("\r")
-            }
+        if c == '=' && hit {
+            hit = false
+            i = after_value(b, i + 1)
+            if depth == 0 { i = line_end(b, i) }
+            // `key=` is written as `key = `.
+            if from > 0 && b[from - 1] != ' ' && b[from - 1] != '\t' { out.push_byte(' ') }
+            out.push_str("= \"\"")
+            continue
+        }
+        if c == '"' || c == '\'' {
+            i = after_string(b, i)
+            hit = hit || is_quoted(text[from..i], key)
+        } else if is_bare(c) {
+            while i < b.len && is_bare(b[i]) { i += 1 }
+            hit = hit || b[from..i] == std.bytes.of_str(key).view_of()
         } else {
-            out.push_str(line)
+            if c == '{' || c == '[' { depth += 1 }
+            if (c == '}' || c == ']') && depth > 0 { depth -= 1 }
+            if c != '.' && c != ' ' && c != '\t' { hit = false }
+            i += 1
         }
+        out.push_bytes(b[from..i])
     }
     std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn is_quoted(quoted: str, key: str) -> bool { quoted == "\"$key\"" || quoted == "'$key'" }
+
+/// A byte of a word: a key, a number, a date. The bytes of any other alphabet count.
+priv fn is_bare(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c >= 128
+}
+
+/// Where the line of `at` ends, before its line break.
+priv fn line_end(b: [u8], at: u64) -> u64 {
+    let i = at
+    while i < b.len && b[i] != '\n' { i += 1 }
+    if i > at && i < b.len && b[i - 1] == '\r' { i - 1 } else { i }
+}
+
+/// The end of the string that starts at `at`, of one line or of several.
+priv fn after_string(b: [u8], at: u64) -> u64 {
+    let q = b[at]
+    let i = at + 1
+    if at + 2 < b.len && b[at + 1] == q && b[at + 2] == q {
+        i = at + 3
+        while i < b.len {
+            if b[i] == '\\' && q == '"' {
+                i += 2
+            } else if b[i] == q && i + 2 < b.len && b[i + 1] == q && b[i + 2] == q {
+                i += 3
+                // Up to two quotes can be the last of the text.
+                while i < b.len && b[i] == q { i += 1 }
+                return i
+            } else {
+                i += 1
+            }
+        }
+        return b.len
+    }
+    while i < b.len && b[i] != '\n' {
+        if b[i] == q { return i + 1 }
+        i += if b[i] == '\\' && q == '"' && i + 1 < b.len && b[i + 1] != '\n' { 2 } else { 1 }
+    }
+    std.num.min(i, b.len)
+}
+
+/// The end of the value that starts at or after `at`.
+priv fn after_value(b: [u8], at: u64) -> u64 {
+    let i = at
+    while i < b.len && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    if i == b.len { return i }
+    if b[i] == '"' || b[i] == '\'' { return after_string(b, i) }
+    if b[i] == '{' || b[i] == '[' {
+        let depth: u64 = 0
+        while i < b.len {
+            let c = b[i]
+            if c == '"' || c == '\'' {
+                i = after_string(b, i)
+                continue
+            }
+            if c == '#' {
+                i = line_end(b, i)
+                if i < b.len { i += 1 }
+                continue
+            }
+            i += 1
+            if c == '{' || c == '[' { depth += 1 }
+            if c == '}' || c == ']' {
+                depth -= 1
+                if depth == 0 { return i }
+            }
+        }
+        return i
+    }
+    while i < b.len && b[i] != ',' && b[i] != '}' && b[i] != ']' && b[i] != '#' && b[i] != '\n' && b[i] != '\r' { i += 1 }
+    i
+}
+
+/// How much of a comment can stay: until the `=` of a `key =` that was commented out.
+priv fn comment_kept(comment: str, key: str) -> u64 {
+    if key.is_empty() { return comment.len() }
+    let b: [u8] = std.bytes.of_str(comment).view_of()
+    let k: [u8] = std.bytes.of_str(key).view_of()
+    for at in 1..b.len {
+        if at + k.len > b.len { break }
+        if b[at..at + k.len] != k || is_bare(b[at - 1]) { continue }
+        let i = at + k.len
+        if i < b.len && (b[i] == '"' || b[i] == '\'') { i += 1 }
+        while i < b.len && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+        if i < b.len && b[i] == '=' { return i + 1 }
+    }
+    b.len
 }
 
 priv fn check_day(day: str) fails { Invalid } {

@@ -195,3 +195,25 @@ test "bad days, paths and missing backups are refused" {
         assert !there("$cfg/backups")
     }
 }
+
+test "redaction finds the key however it is written" {
+    let cases = [
+        ("\"token\" = \"s3cr3t\"\nb = 1\n", "\"token\" = \"\"\nb = 1\n"),
+        ("'token' = 's3cr3t'\n", "'token' = \"\"\n"),
+        ("token = \"\"\"\ns3cr3t \\\"\"\" more\n\"\"\"\"\nb = 1", "token = \"\"\nb = 1"),
+        ("token = '''\r\ns3cr3t'''\r\nb = 1", "token = \"\"\r\nb = 1"),
+        ("agent . token = \"s3cr3t\"\n", "agent . token = \"\"\n"),
+        ("a = { token = \"s3cr3t\", b = \"x\" }\n", "a = { token = \"\", b = \"x\" }\n"),
+        ("token = [\"s3cr3t\", # ]\n \"]s3cr3t\"]\nb = 1", "token = \"\"\nb = 1"),
+        ("token = \"s3cr3t\" # s3cr3t\n", "token = \"\"\n"),
+        ("# token = \"s3cr3t\"\nb = 1", "# token = \"\"\nb = 1"),
+        ("token = \"s3cr3t", "token = \"\""),
+    ]
+    for case in cases { assert redact(case.0, "token") == case.1 }
+}
+
+test "redaction leaves everything else as it was" {
+    for text in ["a = \"token = 1\"\n", "a = \"\"\"\ntoken = 1\n\"\"\"", "my_token = \"x\"\ntoken-x = 1\n", "a = [\"token\", \"ñ\"]\n# el token está aquí\n", "a = { b = \"token\" }\nc = 1", ""] {
+        assert redact(text, "token") == text
+    }
+}

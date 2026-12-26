@@ -22,11 +22,11 @@ In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "backup", source: .Git { url: "https://github.com/msalexms/blood-backup", tag: "v0.1.1" }, caps: [.Clock, .Fs] }
+    Dep { name: "backup", source: .Git { url: "https://github.com/msalexms/blood-backup", tag: "v0.1.3" }, caps: [.Clock, .Fs] }
 ]
 ```
 
-Then run `blood pkg lock`. Requires Blood 0.0.23. With Blood 0.0.19, use [`v0.1.0`](https://github.com/msalexms/blood-backup/tree/v0.1.0). Blood is pre-alpha, so expect this library to change with it.
+Then run `blood pkg lock`. Requires Blood 0.0.23. With Blood 0.0.19, use [`v0.1.2`](https://github.com/msalexms/blood-backup/tree/v0.1.2). Blood is pre-alpha, so expect this library to change with it.
 
 ## Quick start
 
