@@ -2,7 +2,7 @@
 
 # blood-backup
 
-[![CI](https://github.com/msalexms/blood-backup/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/msalexms/blood-backup/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/msalexms/blood-backup?color=d3202f)](https://github.com/msalexms/blood-backup/releases) ![Blood 0.0.19](https://img.shields.io/badge/Blood-0.0.19-d3202f) ![Platforms: Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-grey) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-grey)](LICENSE)
+[![CI](https://github.com/msalexms/blood-backup/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/msalexms/blood-backup/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/msalexms/blood-backup?color=d3202f)](https://github.com/msalexms/blood-backup/releases) ![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-d3202f) ![Platforms: Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-grey) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-grey)](LICENSE)
 
 **Daily backups of an app's config files, for Blood.**
 
@@ -22,11 +22,11 @@ In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "backup", source: .Git { url: "https://github.com/msalexms/blood-backup", tag: "v0.1.0" }, caps: [.Clock, .Fs] }
+    Dep { name: "backup", source: .Git { url: "https://github.com/msalexms/blood-backup", tag: "v0.1.1" }, caps: [.Clock, .Fs] }
 ]
 ```
 
-Then run `blood pkg lock`. Requires Blood 0.0.19. Blood is pre-alpha, so expect this library to change with it.
+Then run `blood pkg lock`. Requires Blood 0.0.23. With Blood 0.0.19, use [`v0.1.0`](https://github.com/msalexms/blood-backup/tree/v0.1.0). Blood is pre-alpha, so expect this library to change with it.
 
 ## Quick start
 
