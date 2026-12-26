@@ -10,7 +10,7 @@ In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "backup", source: .Git { url: "https://github.com/msalexms/blood-backup", tag: "v0.1.0" }, caps: [.Clock, .Fs] }
+    Dep { name: "backup", source: .Git { url: "https://github.com/msalexms/blood-backup", tag: "v0.1.2" }, caps: [.Clock, .Fs] }
 ]
 ```
 
